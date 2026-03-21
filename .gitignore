@@ -1,0 +1,14 @@
+# 项目配置
+*.yml
+*.yaml
+*.json
+*.xml
+docs
+
+
+# 日志
+*.log
+
+# docker配置
+platform/monitoring/deployments
+

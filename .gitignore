@@ -4,7 +4,7 @@
 *.json
 *.xml
 docs
-
+*_test.go
 
 # 日志
 *.log

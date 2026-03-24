@@ -6,14 +6,14 @@ import (
 	"net/http"
 	"time"
 
+	"risk-system/apps/risk-system/internal/api/httpapi"
+	"risk-system/apps/risk-system/internal/engine"
+	"risk-system/apps/risk-system/internal/repository"
+	"risk-system/apps/risk-system/internal/service"
 	"risk-system/platform/monitoring/package/observability"
 	"risk-system/platform/monitoring/package/observability/logging"
 	"risk-system/platform/monitoring/package/observability/metrics"
-	"risk-system/platform/monitoring/package/observability/middleware"
 	"risk-system/platform/monitoring/package/observability/tracing"
-
-	"go.opentelemetry.io/otel"
-	"go.opentelemetry.io/otel/attribute"
 )
 
 type Application struct {
@@ -22,11 +22,6 @@ type Application struct {
 	DecisionMetrics *metrics.DecisionMetrics
 	Server          *http.Server
 	stop            func(context.Context) error
-}
-
-type decisionResponse struct {
-	Decision string `json:"decision"`
-	Reason   string `json:"reason"`
 }
 
 func New(ctx context.Context, cfg observability.Config, addr string) (*Application, error) {
@@ -47,44 +42,14 @@ func New(ctx context.Context, cfg observability.Config, addr string) (*Applicati
 	})
 	decisionMetrics := httpMetrics.NewDecisionMetrics("system")
 
-	mux := http.NewServeMux()
-	mux.Handle("/metrics", httpMetrics.Handler())
-	mux.Handle("/healthz", middleware.WithObservability("/healthz", logger, httpMetrics, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte("ok"))
-	})))
-	mux.Handle("/decision", middleware.WithObservability("/decision", logger, httpMetrics, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			middleware.WriteJSONError(w, http.StatusMethodNotAllowed, "method_not_allowed", "only POST is allowed")
-			return
-		}
-
-		tracer := otel.Tracer("risk-system/api")
-		ctx, span := tracer.Start(r.Context(), "risk.decision")
-		defer span.End()
-
-		requestLogger := logging.FromContext(ctx)
-		requestLogger.Info("evaluating risk decision", "channel", "demo")
-
-		start := time.Now()
-		time.Sleep(40 * time.Millisecond)
-		decision := "review"
-		reason := "demo_observability_validation"
-		decisionMetrics.Observe(decision, reason, time.Since(start))
-		span.SetAttributes(
-			attribute.String("risk.channel", "demo"),
-			attribute.String("risk.decision", decision),
-		)
-
-		middleware.WriteJSON(w, http.StatusOK, decisionResponse{
-			Decision: decision,
-			Reason:   reason,
-		})
-	})))
+	profileRepo := repository.NewMockProfileRepository()
+	ruleEngine := engine.NewRuleEngine()
+	decisionService := service.NewDecisionService(profileRepo, ruleEngine, decisionMetrics)
+	handler := httpapi.NewHandler(logger, httpMetrics, decisionService)
 
 	server := &http.Server{
 		Addr:              addr,
-		Handler:           mux,
+		Handler:           handler.Routes(),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 

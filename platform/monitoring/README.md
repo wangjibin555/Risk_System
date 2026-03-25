@@ -2,6 +2,11 @@
 
 当前仓库已经接入一套最小可用的监控平台，核心目标是把应用指标通过 Prometheus 采集，并通过 Grafana provisioning 自动加载面板。
 
+当前默认接入了两个 Go 服务作为示例：
+
+- `risk-system-demo`
+- `risk-demo-service`
+
 ## 目录说明
 
 - `platform/monitoring/deployments/docker-compose.yml`
@@ -22,11 +27,11 @@
 ## 主流程
 
 ```text
-risk-system-demo
+risk-system-demo / risk-demo-service
   -> 暴露 /metrics
   -> Prometheus 定时抓取
   -> Grafana 读取 Prometheus 数据源
-  -> 自动加载 risk-system-overview dashboard
+  -> 自动加载风险服务面板或通用服务面板
 ```
 
 ## 启动方式
@@ -43,6 +48,8 @@ docker compose -f platform/monitoring/deployments/docker-compose.yml up --build
 - Prometheus: `http://localhost:9090`
 - 风控服务: `http://localhost:8081`
 - 风控指标: `http://localhost:8081/metrics`
+- 通用 Demo 服务: `http://localhost:8082`
+- 通用 Demo 指标: `http://localhost:8082/metrics`
 
 Grafana 默认账号：
 
@@ -93,6 +100,10 @@ Grafana 默认账号：
 - 应用实例存活
 - HTTP 5xx 比例过高
 - HTTP P95 延迟过高
+- 外部依赖错误率过高
+- 外部依赖 P95 延迟过高
+- 外部依赖重试次数过高
+- 外部依赖慢调用过高
 - goroutine 数过高
 - RSS 内存过高
 
@@ -102,6 +113,12 @@ Grafana 默认账号：
 - HTTP 请求速率
 - HTTP 5xx 错误率
 - HTTP P95 延迟
+- 依赖调用速率
+- 依赖 P95 延迟
+- 依赖错误率
+- 依赖 inflight
+- 依赖重试
+- 依赖慢调用
 - goroutines
 - 请求按路由拆分
 - 内存与 GC 运行时指标
@@ -110,6 +127,41 @@ Grafana 默认账号：
 
 1. 暴露 Prometheus 指标
 2. HTTP 指标命名遵循类似 `*_http_requests_total`、`*_http_request_duration_seconds_bucket` 的约定
+
+当前仓库里的 `risk-demo-service` 已经接入这套模板，可以直接在 `Go Service Overview` 里通过 `job` 变量切换查看。
+`risk-system-demo` 还额外演示了三类依赖指标：
+
+- `redis`：`profile-cache get`
+- `db`：`risk-profile-db select_profile`
+- `http`：`fraud-score-service score`
+
+## 客户端封装层
+
+为了让这套监控系统能真正复用于生产服务，仓库已经补了三类依赖客户端封装层：
+
+- `platform/monitoring/package/observability/clienthttp`
+  - 包装 `http.Client` 和 `http.RoundTripper`
+- `platform/monitoring/package/observability/clientredis`
+  - 提供 Redis 风格命令执行封装
+- `platform/monitoring/package/observability/clientsql`
+  - 提供数据库查询执行封装
+
+这层的目标不是替代具体 SDK，而是统一监控接入方式：
+
+- 业务侧只调用 wrapper
+- wrapper 自动记录依赖类型、依赖名、操作名、状态、耗时、inflight
+- 后续接真实 `sql.DB`、`go-redis`、外部 HTTP SDK 时，不需要重写监控埋点模式
+
+当前仓库状态：
+
+- `clienthttp` 已支持接近真实生产的 `Do` 和 `RoundTripper` 包装
+- `clientsql` 已支持 `QueryContext`、`ExecContext`、`QueryRowContext` 包装
+- `clientredis` 已支持通用命令执行包装，后续可直接适配真实 Redis SDK
+
+这层现在还会额外产出两类生产常用指标：
+
+- `*_dependency_retries_total`
+- `*_dependency_slow_total`
 
 ## 验证步骤
 
@@ -121,6 +173,10 @@ curl -X POST http://localhost:8081/decision \
   -d '{"user_id":"u1001","channel":"app","amount":120}'
 ```
 
+```bash
+curl http://localhost:8082/hello
+```
+
 再观察 Prometheus 中是否出现这些指标：
 
 - `risk_system_http_requests_total`
@@ -130,6 +186,7 @@ curl -X POST http://localhost:8081/decision \
 - `risk_system_decision_duration_seconds`
 
 最后到 Grafana 打开 `Risk System Overview`，确认面板开始出数。
+再打开 `Go Service Overview`，把 `job` 切到 `risk-demo-service`，确认通用服务模板也开始出数。
 
 ## 当前边界
 
